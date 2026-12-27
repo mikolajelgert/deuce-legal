@@ -114,6 +114,46 @@ test("stateful merger preserves lastMatch for live runs and strips mock bleed", 
   assert.equal(swiatekClean?.tournamentPath, null, "Mock paths must not bleed into live snapshots");
 });
 
+test("old completed match (>7d) populates lastMatch without attaching stale tournamentPath", async () => {
+  const provider = new MockProvider();
+  const oldMatches = new Map();
+  oldMatches.set("wta-iga-swiatek", [
+    {
+      matchId: "wuhan-2026-f",
+      tournamentId: "wta-wuhan-2026",
+      tournamentName: "Wuhan Open",
+      tournamentCategory: "MASTERS_1000",
+      tournamentStartDate: "2026-10-10",
+      tournamentEndDate: "2026-10-18",
+      surface: "HARD",
+      drawSize: 64,
+      round: "QF",
+      opponentName: "M. Chwalinska",
+      opponentCountryIso2: "PL",
+      scheduledAt: "2026-10-17T12:00:00Z",
+      timeConfirmed: true,
+      status: "COMPLETED",
+      won: false,
+      score: "5-7, 1-6"
+    }
+  ]);
+
+  const result = mergeTennisData({
+    calendar: CALENDAR,
+    atpRankings: await provider.fetchRankings("ATP"),
+    wtaRankings: await provider.fetchRankings("WTA"),
+    atpScoreboard: { activeTournaments: [], matchesByPlayerId: new Map(), featuredCandidates: [] },
+    wtaScoreboard: { activeTournaments: [], matchesByPlayerId: oldMatches, featuredCandidates: [] },
+    source: "espn",
+    nowIso: "2026-12-27T12:00:00Z"
+  });
+
+  const swiatek = result.players.find((p) => p.id === "wta-iga-swiatek");
+  assert.equal(swiatek?.lastMatch?.tournamentName, "Wuhan Open");
+  assert.equal(swiatek?.lastMatch?.score, "5-7, 1-6");
+  assert.equal(swiatek?.tournamentPath, null, "Stale >7d tournament must not populate active bracket path");
+});
+
 test("computeContentHash ignores generatedAt so ETag stays stable when data is unchanged", async () => {
   const provider = new MockProvider();
   const baseArgs = {

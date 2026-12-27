@@ -64,19 +64,24 @@ function isPlaceholderName(name) {
   return !cleaned || cleaned === "tbd" || cleaned === "bye" || cleaned === "unknown" || cleaned.includes("qualifier");
 }
 
-function parseSetScore(competitor, opponent) {
+function parseSetScore(competitor, opponent, statusType) {
   const lines = competitor?.linescores || [];
   const oppLines = opponent?.linescores || [];
-  if (!lines.length || !oppLines.length) return "";
-  const sets = [];
-  for (let i = 0; i < Math.min(lines.length, oppLines.length); i++) {
-    const a = lines[i]?.value;
-    const b = oppLines[i]?.value;
-    if (a != null && b != null) {
-      sets.push(`${Math.round(a)}-${Math.round(b)}`);
+  if (lines.length && oppLines.length) {
+    const sets = [];
+    for (let i = 0; i < Math.min(lines.length, oppLines.length); i++) {
+      const a = lines[i]?.value;
+      const b = oppLines[i]?.value;
+      if (a != null && b != null) {
+        sets.push(`${Math.round(a)}-${Math.round(b)}`);
+      }
     }
+    if (sets.length > 0) return sets.join(", ");
   }
-  return sets.join(", ");
+  const desc = String(statusType?.detail || statusType?.shortDetail || statusType?.description || "").toLowerCase();
+  if (desc.includes("walkover") || desc.includes("w/o")) return "W/O";
+  if (desc.includes("ret")) return "Ret.";
+  return statusType?.completed ? "W/O" : "";
 }
 
 function mapMatchStatus(state, completed) {
@@ -122,7 +127,8 @@ export class EspnProvider {
   async fetchScoreboard(tour) {
     const slug = tour.toLowerCase();
     const now = new Date();
-    const startWindow = new Date(now.getTime() - 14 * 86400 * 1000);
+    // 95-day lookback captures real lastMatch even during off-season (Paris Masters, ATP/WTA Finals, Wuhan)
+    const startWindow = new Date(now.getTime() - 95 * 86400 * 1000);
     const endWindow = new Date(now.getTime() + 21 * 86400 * 1000);
     const dateRange = `${formatEspnDate(startWindow)}-${formatEspnDate(endWindow)}`;
 
@@ -131,6 +137,7 @@ export class EspnProvider {
 
     const activeTournaments = [];
     const matchesByPlayerId = new Map();
+    const rawFeaturedCandidates = [];
 
     for (const event of events) {
       const tournamentName = event?.name || event?.shortName || "Tour Event";
@@ -163,6 +170,7 @@ export class EspnProvider {
       const drawSize = meta.category === "GRAND_SLAM" ? 128 : inferredDrawSize;
 
       let latestRound = roundsForDrawSize(drawSize)[0];
+      const eventState = event?.status?.type?.state;
 
       for (const group of targetGroupings) {
         const competitions = group?.competitions || [];
@@ -176,10 +184,44 @@ export class EspnProvider {
           const roundCode = normalizeRoundCode(roundRaw, drawSize);
           latestRound = roundCode;
 
-          const scheduledAt = comp?.date || event?.date || new Date().toISOString();
+          const scheduledAt = comp?.date || event?.date || now.toISOString();
           const timeConfirmed = Boolean(
             comp?.date && !String(statusType.description || "").toLowerCase().includes("tbd")
           );
+
+          const p1Athlete = competitors[0]?.athlete || {};
+          const p2Athlete = competitors[1]?.athlete || {};
+          const p1Name = p1Athlete.displayName || p1Athlete.fullName || "";
+          const p2Name = p2Athlete.displayName || p2Athlete.fullName || "";
+
+          // Collect active/upcoming (or very recent <= 24h) real matches for Matchday Top 3 widget
+          const matchAgeHours = (now.getTime() - Date.parse(scheduledAt)) / 3600_000;
+          if (
+            !isPlaceholderName(p1Name) &&
+            !isPlaceholderName(p2Name) &&
+            (matchStatus === "LIVE" || matchStatus === "UPCOMING" || (matchStatus === "COMPLETED" && matchAgeHours <= 24))
+          ) {
+            const p1Country = normalizeCountry(extractCountryRaw(p1Athlete));
+            const p2Country = normalizeCountry(extractCountryRaw(p2Athlete));
+            rawFeaturedCandidates.push({
+              matchId: String(comp.id || `${tournamentId}-${roundCode}-${slugifyPlayerId(tour, p1Name)}`),
+              tour,
+              tournamentName,
+              tournamentCategory: meta.category,
+              surface,
+              round: roundCode,
+              player1Id: slugifyPlayerId(tour, p1Name),
+              player1Name: toShortPlayerName(p1Name),
+              player1Iso2: p1Country.countryIso2,
+              player2Id: slugifyPlayerId(tour, p2Name),
+              player2Name: toShortPlayerName(p2Name),
+              player2Iso2: p2Country.countryIso2,
+              scheduledAt,
+              timeConfirmed,
+              status: matchStatus,
+              score: parseSetScore(competitors[0], competitors[1], statusType)
+            });
+          }
 
           for (let i = 0; i < 2; i++) {
             const selfComp = competitors[i];
@@ -189,9 +231,7 @@ export class EspnProvider {
             const selfName = selfAthlete.displayName || selfAthlete.fullName || "";
             const oppName = oppAthlete.displayName || oppAthlete.fullName || "TBD";
 
-            // Never create match entries for TBD/Bye placeholders
             if (isPlaceholderName(selfName)) continue;
-            // Skip unscheduled TBD-vs-TBD pairings unless at least opponent is known or match completed
             if (isPlaceholderName(oppName) && matchStatus === "UPCOMING") continue;
 
             const playerId = slugifyPlayerId(tour, selfName);
@@ -219,7 +259,7 @@ export class EspnProvider {
               timeConfirmed,
               status: matchStatus,
               won: Boolean(selfComp?.winner),
-              score: parseSetScore(selfComp, oppComp)
+              score: parseSetScore(selfComp, oppComp, statusType)
             };
 
             if (!matchesByPlayerId.has(playerId)) {
@@ -230,7 +270,7 @@ export class EspnProvider {
         }
       }
 
-      if (event?.status?.type?.state !== "post") {
+      if (eventState !== "post") {
         activeTournaments.push({
           id: tournamentId,
           name: tournamentName,
@@ -239,13 +279,13 @@ export class EspnProvider {
           surface,
           city: meta.city || event?.venue?.address?.city || "",
           drawSize,
-          roundLabel: event?.status?.type?.state === "pre" ? "Upcoming" : latestRound,
+          roundLabel: eventState === "pre" ? "Upcoming" : latestRound,
           startDate: tournamentStartDate || now.toISOString().slice(0, 10),
           endDate: tournamentEndDate || tournamentStartDate || now.toISOString().slice(0, 10)
         });
       }
     }
 
-    return { activeTournaments, matchesByPlayerId };
+    return { activeTournaments, matchesByPlayerId, featuredCandidates: rawFeaturedCandidates };
   }
 }

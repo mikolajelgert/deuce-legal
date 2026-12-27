@@ -1,22 +1,52 @@
 import crypto from "node:crypto";
 import { roundsForDrawSize } from "./schema.js";
 
+const CATEGORY_WEIGHT = {
+  GRAND_SLAM: 0,
+  FINALS: 1,
+  MASTERS_1000: 2,
+  TOUR_500: 3,
+  TEAM: 4,
+  TOUR_250: 5,
+  OTHER: 6
+};
+
+const STATUS_WEIGHT = {
+  LIVE: 0,
+  UPCOMING: 1,
+  DELAYED: 2,
+  COMPLETED: 3
+};
+
 function sortMatchesChronologically(matches) {
   return [...matches].sort((a, b) => Date.parse(a.scheduledAt || 0) - Date.parse(b.scheduledAt || 0));
 }
 
-function mergeTournamentPath(previousPath, playerMatches) {
-  if (!playerMatches || playerMatches.length === 0) {
-    return previousPath || null;
+function isRecentOrActiveTournament(match, nowMs) {
+  if (match.status === "LIVE" || match.status === "UPCOMING") return true;
+  const refDateStr = match.tournamentEndDate || match.scheduledAt;
+  const refMs = Date.parse(refDateStr || "");
+  if (Number.isNaN(refMs)) return false;
+  const daysSinceEnd = (nowMs - refMs) / 86400_000;
+  return daysSinceEnd <= 7;
+}
+
+function mergeTournamentPath(previousPath, playerMatches, nowMs) {
+  const eligible = (playerMatches || []).filter((m) => isRecentOrActiveTournament(m, nowMs));
+  if (eligible.length === 0) {
+    if (previousPath?.tournamentEndDate) {
+      const daysAgo = (nowMs - Date.parse(previousPath.tournamentEndDate)) / 86400_000;
+      if (!Number.isNaN(daysAgo) && daysAgo <= 7) return previousPath;
+    }
+    return null;
   }
 
-  const ordered = sortMatchesChronologically(playerMatches);
+  const ordered = sortMatchesChronologically(eligible);
   const latest = ordered[ordered.length - 1];
   const tournamentId = latest.tournamentId;
   const sameTournamentMatches = ordered.filter((m) => m.tournamentId === tournamentId);
   const rounds = roundsForDrawSize(latest.drawSize || 32);
 
-  // Preserve earlier completed rounds from previous real snapshot if same tournament
   const completedMap = new Map();
   if (previousPath && previousPath.tournamentId === tournamentId && Array.isArray(previousPath.completedRounds)) {
     for (const r of previousPath.completedRounds) {
@@ -72,6 +102,50 @@ function mergeTournamentPath(previousPath, playerMatches) {
   };
 }
 
+function buildFeaturedMatches(atpCandidates, wtaCandidates, rankById) {
+  const combined = [...(atpCandidates || []), ...(wtaCandidates || [])];
+  const seen = new Set();
+  const deduped = [];
+
+  for (const item of combined) {
+    if (!item?.matchId || seen.has(item.matchId)) continue;
+    seen.add(item.matchId);
+    const r1 = rankById.get(item.player1Id) ?? item.player1Rank ?? null;
+    const r2 = rankById.get(item.player2Id) ?? item.player2Rank ?? null;
+    const rankScore = (r1 ?? 120) + (r2 ?? 120);
+    const catWeight = CATEGORY_WEIGHT[item.tournamentCategory] ?? 6;
+    const statusWeight = STATUS_WEIGHT[item.status] ?? 3;
+
+    deduped.push({
+      sortKey: statusWeight * 10000 + catWeight * 1000 + rankScore,
+      entry: {
+        matchId: item.matchId,
+        tour: item.tour,
+        tournamentName: item.tournamentName,
+        surface: item.surface,
+        round: item.round,
+        player1Name: item.player1Name,
+        player1Iso2: item.player1Iso2 || "",
+        player1Rank: r1,
+        player2Name: item.player2Name,
+        player2Iso2: item.player2Iso2 || "",
+        player2Rank: r2,
+        scheduledAt: item.scheduledAt,
+        timeConfirmed: Boolean(item.timeConfirmed),
+        status: item.status,
+        score: item.score || ""
+      }
+    });
+  }
+
+  deduped.sort((a, b) => a.sortKey - b.sortKey);
+  const atpTop = deduped.filter((x) => x.entry.tour === "ATP").slice(0, 6);
+  const wtaTop = deduped.filter((x) => x.entry.tour === "WTA").slice(0, 6);
+  return [...atpTop, ...wtaTop]
+    .sort((a, b) => a.sortKey - b.sortKey)
+    .map((x) => x.entry);
+}
+
 export function mergeTennisData({
   calendar,
   atpRankings,
@@ -83,7 +157,7 @@ export function mergeTennisData({
   minPlayersPerTour = 15,
   nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
 }) {
-  // Never inherit synthetic mock matches/paths into a real live snapshot!
+  const nowMs = Date.parse(nowIso);
   const safePrevious = previousPayload && previousPayload.source && previousPayload.source !== "mock"
     ? previousPayload
     : (source === "mock" ? previousPayload : null);
@@ -98,14 +172,15 @@ export function mergeTennisData({
   const prevAtp = (safePrevious?.players || []).filter((p) => p.tour === "ATP");
   const prevWta = (safePrevious?.players || []).filter((p) => p.tour === "WTA");
 
-  // Sanity guard: never wipe valid rankings if an upstream provider returns empty/broken list
   const effectiveAtp = atpRankings.length >= minPlayersPerTour ? atpRankings : prevAtp;
   const effectiveWta = wtaRankings.length >= minPlayersPerTour ? wtaRankings : prevWta;
   const combinedRankings = [...effectiveAtp, ...effectiveWta];
 
   const rankByShortName = new Map();
+  const rankById = new Map();
   for (const p of combinedRankings) {
     rankByShortName.set(`${p.tour}:${p.shortName.toLowerCase()}`, p.rank);
+    rankById.set(p.id, p.rank);
   }
 
   const allMatchesByPlayer = new Map();
@@ -170,7 +245,7 @@ export function mergeTennisData({
         }
       : prev?.lastMatch || null;
 
-    const tournamentPath = mergeTournamentPath(prev?.tournamentPath || null, freshMatches);
+    const tournamentPath = mergeTournamentPath(prev?.tournamentPath || null, freshMatches, nowMs);
 
     return {
       id: player.id,
@@ -193,6 +268,12 @@ export function mergeTennisData({
     ...(wtaScoreboard.activeTournaments || [])
   ].sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
 
+  const featuredMatches = buildFeaturedMatches(
+    atpScoreboard.featuredCandidates,
+    wtaScoreboard.featuredCandidates,
+    rankById
+  );
+
   return {
     schemaVersion: 1,
     source,
@@ -202,6 +283,7 @@ export function mergeTennisData({
     rankingsUpdatedAt: nowIso.slice(0, 10),
     grandSlams: calendar.grandSlams,
     activeTournaments,
+    featuredMatches,
     players: mergedPlayers
   };
 }
