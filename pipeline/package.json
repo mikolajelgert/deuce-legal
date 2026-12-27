@@ -1,0 +1,15 @@
+{
+  "name": "deuce-tennis-pipeline",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-cost static JSON generator for Deuce: Tennis Widgets (GitHub Actions + GitHub Pages)",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "generate": "node src/main.js --provider=auto --output=../public/v1/tennis_data.json",
+    "generate:mock": "node src/main.js --provider=mock --output=../public/v1/tennis_data.json",
+    "test": "node --test test/pipeline.test.js"
+  }
+}
