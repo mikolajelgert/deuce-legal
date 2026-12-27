@@ -270,7 +270,9 @@ export class EspnProvider {
         }
       }
 
-      if (eventState !== "post") {
+      const todayIso = now.toISOString().slice(0, 10);
+      const effectiveEnd = tournamentEndDate || tournamentStartDate || todayIso;
+      if (eventState !== "post" && effectiveEnd >= todayIso) {
         activeTournaments.push({
           id: tournamentId,
           name: tournamentName,
@@ -280,8 +282,8 @@ export class EspnProvider {
           city: meta.city || event?.venue?.address?.city || "",
           drawSize,
           roundLabel: eventState === "pre" ? "Upcoming" : latestRound,
-          startDate: tournamentStartDate || now.toISOString().slice(0, 10),
-          endDate: tournamentEndDate || tournamentStartDate || now.toISOString().slice(0, 10)
+          startDate: tournamentStartDate || todayIso,
+          endDate: effectiveEnd
         });
       }
     }
