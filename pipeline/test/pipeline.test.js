@@ -66,34 +66,52 @@ test("mock pipeline generates valid compact payload with tournamentPath bracket 
   assert.ok(gzipBytes < 25 * 1024, `Expected gzipped payload < 25 KB, got ${gzipBytes} bytes`);
 });
 
-test("stateful merger preserves lastMatch and previous rankings when upstream fails", async () => {
+test("stateful merger preserves lastMatch for live runs and strips mock bleed", async () => {
   const provider = new MockProvider();
-  const initial = mergeTennisData({
+  const initialLive = mergeTennisData({
     calendar: CALENDAR,
     atpRankings: await provider.fetchRankings("ATP"),
     wtaRankings: await provider.fetchRankings("WTA"),
     atpScoreboard: await provider.fetchScoreboard("ATP"),
     wtaScoreboard: await provider.fetchScoreboard("WTA"),
+    source: "espn",
     nowIso: "2027-01-04T10:00:00Z"
   });
 
-  // Simulate an off-week + broken empty ATP rankings response
-  const next = mergeTennisData({
+  // Simulate an off-week + broken empty ATP rankings response from live provider
+  const nextLive = mergeTennisData({
     calendar: CALENDAR,
     atpRankings: [],
     wtaRankings: await provider.fetchRankings("WTA"),
     atpScoreboard: { activeTournaments: [], matchesByPlayerId: new Map() },
     wtaScoreboard: { activeTournaments: [], matchesByPlayerId: new Map() },
-    previousPayload: initial,
+    previousPayload: initialLive,
+    source: "espn",
     minPlayersPerTour: 15,
     nowIso: "2027-01-05T10:00:00Z"
   });
 
-  assert.equal(next.players.filter((p) => p.tour === "ATP").length, 25);
-  const sinner = next.players.find((p) => p.id === "atp-jannik-sinner");
-  assert.ok(sinner?.lastMatch, "Expected previous lastMatch to be preserved during off-week");
+  assert.equal(nextLive.players.filter((p) => p.tour === "ATP").length, 25);
+  const sinner = nextLive.players.find((p) => p.id === "atp-jannik-sinner");
+  assert.ok(sinner?.lastMatch, "Expected previous live lastMatch to be preserved during off-week");
   assert.equal(sinner?.lastMatch?.score, "6-4, 7-6(4)");
   assert.equal(sinner?.nextMatch, null);
+
+  // Verify mock previousPayload is NEVER carried over into a live run
+  const initialMock = { ...initialLive, source: "mock" };
+  const cleanLive = mergeTennisData({
+    calendar: CALENDAR,
+    atpRankings: await provider.fetchRankings("ATP"),
+    wtaRankings: await provider.fetchRankings("WTA"),
+    atpScoreboard: { activeTournaments: [], matchesByPlayerId: new Map() },
+    wtaScoreboard: { activeTournaments: [], matchesByPlayerId: new Map() },
+    previousPayload: initialMock,
+    source: "espn",
+    minPlayersPerTour: 15
+  });
+  const swiatekClean = cleanLive.players.find((p) => p.id === "wta-iga-swiatek");
+  assert.equal(swiatekClean?.lastMatch, null, "Mock matches must not bleed into live snapshots");
+  assert.equal(swiatekClean?.tournamentPath, null, "Mock paths must not bleed into live snapshots");
 });
 
 test("computeContentHash ignores generatedAt so ETag stays stable when data is unchanged", async () => {

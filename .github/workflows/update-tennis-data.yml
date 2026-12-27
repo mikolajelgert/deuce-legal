@@ -1,6 +1,11 @@
 name: Update Tennis Data & Deploy GitHub Pages
 
 on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - "public/**"
+      - "pipeline/**"
   schedule:
     # Run every 30 minutes (unlimited free minutes on public repo)
     - cron: "*/30 * * * *"
@@ -66,16 +71,16 @@ jobs:
           git push
 
       - name: Setup GitHub Pages
-        if: steps.diff.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        if: steps.diff.outputs.changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
-        if: steps.diff.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        if: steps.diff.outputs.changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         uses: actions/upload-pages-artifact@v3
         with:
           path: public
 
       - name: Deploy to GitHub Pages
-        if: steps.diff.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        if: steps.diff.outputs.changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         id: deployment
         uses: actions/deploy-pages@v4

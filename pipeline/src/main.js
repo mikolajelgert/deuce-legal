@@ -67,6 +67,7 @@ async function main() {
   }
 
   console.log(`[deuce-pipeline] Fetching tennis data using provider: ${selectedProvider.name}`);
+  let effectiveSource = selectedProvider.name;
   let fetched;
   try {
     fetched = await fetchFromProvider(selectedProvider);
@@ -74,6 +75,7 @@ async function main() {
     console.warn(`[deuce-pipeline] Primary provider (${selectedProvider.name}) failed: ${err.message}`);
     if (args.provider === "auto" && selectedProvider.name === "balldontlie") {
       console.log("[deuce-pipeline] Falling back to ESPN provider...");
+      effectiveSource = "espn";
       fetched = await fetchFromProvider(new EspnProvider(calendar.tournamentMetadata));
     } else if (previousPayload) {
       console.warn("[deuce-pipeline] Keeping previous valid snapshot untouched.");
@@ -90,6 +92,7 @@ async function main() {
     atpScoreboard: fetched.atpScoreboard,
     wtaScoreboard: fetched.wtaScoreboard,
     previousPayload,
+    source: effectiveSource,
     minPlayersPerTour: args.provider === "mock" ? 15 : 40
   });
 
