@@ -148,13 +148,22 @@ export class EspnProvider {
       const tournamentId = `${slug}-${event.id || slugifyPlayerId(slug, tournamentName)}`;
 
       const groupings = event?.groupings || [{ competitions: event?.competitions || [] }];
+      const expectedGenderPrefix = tour === "ATP" ? "men" : "women";
+      const wrongGenderPrefix = tour === "ATP" ? "women" : "men";
       const singlesGrouping = groupings.find((g) => {
         const gSlug = String(g?.grouping?.slug || "").toLowerCase();
-        return gSlug.includes("singles") && !gSlug.includes("doubles");
+        return gSlug.includes("singles") && !gSlug.includes("doubles") && gSlug.startsWith(expectedGenderPrefix);
       });
       const targetGroupings = singlesGrouping
         ? [singlesGrouping]
-        : groupings.filter((g) => !String(g?.grouping?.slug || "").toLowerCase().includes("doubles"));
+        : groupings.filter((g) => {
+            const gSlug = String(g?.grouping?.slug || "").toLowerCase();
+            if (!gSlug) return true;
+            if (gSlug.includes("doubles")) return false;
+            if (gSlug.startsWith(wrongGenderPrefix)) return false;
+            return true;
+          });
+      if (targetGroupings.length === 0) continue;
 
       const singlesCompCount = targetGroupings.reduce(
         (acc, g) => acc + (g?.competitions?.length || 0),
@@ -194,9 +203,11 @@ export class EspnProvider {
           const p1Name = p1Athlete.displayName || p1Athlete.fullName || "";
           const p2Name = p2Athlete.displayName || p2Athlete.fullName || "";
 
-          // Collect active/upcoming (or very recent <= 24h) real matches for Matchday Top 3 widget
+          // Collect active/upcoming (or very recent <= 24h) main-draw real matches for Matchday Top 3 widget
           const matchAgeHours = (now.getTime() - Date.parse(scheduledAt)) / 3600_000;
+          const isQualifying = String(roundRaw || "").toLowerCase().includes("qualif") || roundCode.startsWith("QUAL");
           if (
+            !isQualifying &&
             !isPlaceholderName(p1Name) &&
             !isPlaceholderName(p2Name) &&
             (matchStatus === "LIVE" || matchStatus === "UPCOMING" || (matchStatus === "COMPLETED" && matchAgeHours <= 24))
